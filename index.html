@@ -1,40 +1,58 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AiroTV – Ajouter une playlist</title>
+<title>AiroTV – Mes playlists</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#0E0F14;color:#fff;margin:0;padding:24px;max-width:480px}
 input,select{width:100%;box-sizing:border-box;padding:12px;margin:6px 0 14px;border-radius:10px;border:1px solid #2B2E3A;background:#1C1E27;color:#fff;font-size:16px}
-button{width:100%;padding:14px;border:0;border-radius:10px;background:#7C5CFF;color:#fff;font-size:16px}
-p{color:#8A8FA3}a{color:#9D86FF}
+button{width:100%;padding:14px;border:0;border-radius:10px;background:#7C5CFF;color:#fff;font-size:16px;margin-top:4px}
+button.alt{background:#2B2E3A}button.del{background:#B3261E}button:disabled{opacity:.5}
+.row{display:flex;gap:8px;align-items:center;background:#1C1E27;border-radius:10px;padding:10px 12px;margin:8px 0}
+.row span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row button{width:auto;padding:8px 12px;margin:0;font-size:14px}
+p{color:#8A8FA3}a{color:#9D86FF}.hide{display:none}
 </style></head><body>
-<h2>Ajouter une playlist</h2>
-<p>Les données sont chiffrées sur ce téléphone avant l'envoi : seule ta TV peut les lire.</p>
-<form id="f">
-<div id="codebox" style="display:none"><label>Code affiché sur la TV</label><input id="code" inputmode="numeric" placeholder="123 456 7890" autocomplete="off" maxlength="14"></div>
+<h2>Mes playlists</h2>
+<p>Les données sont chiffrées sur ce téléphone avant l'envoi : seule ta TV peut les lire. Chaque changement doit être confirmé sur la TV.</p>
+
+<div id="connect" class="hide">
+<label>Code affiché sur la TV</label><input id="code" inputmode="numeric" placeholder="123 456 7890" autocomplete="off" maxlength="14">
+<button id="cgo">Se connecter</button>
+</div>
+
+<div id="main" class="hide">
+<div id="list"></div>
+<button id="addbtn" class="alt">➕ Ajouter une playlist</button>
+</div>
+
+<form id="f" class="hide">
+<h3 id="ftitle">Ajouter une playlist</h3>
 <label>Nom de la playlist</label><input id="name" placeholder="Ma playlist" maxlength="30" autocomplete="off">
-<label>Type</label>
+<label>Lien</label>
 <select id="type"><option value="m3u">Lien M3U</option><option value="xtream">Xtream Codes</option></select>
 <div id="m3u"><label>Lien de la playlist</label><input id="m3uurl" type="url" placeholder="https://exemple.com/playlist.m3u"></div>
-<div id="xtream" style="display:none">
+<div id="xtream" class="hide">
 <label>Serveur</label><input id="server" placeholder="http://exemple.com:8080">
 <label>Nom d'utilisateur</label><input id="user" autocapitalize="off" autocomplete="off">
 <label>Mot de passe</label><input id="pass" type="password" autocomplete="off">
 </div>
+<p id="keep" class="hide">Le lien actuel est conservé : remplis seulement ce que tu veux changer. Les favoris et la progression sont gardés.</p>
 <button type="submit" id="go">Envoyer à la TV</button>
+<button type="button" id="back" class="alt">Retour</button>
 </form>
 <p id="msg"></p>
 <script>
 const RELAY="https://ntfy.sh";
 const $=id=>document.getElementById(id);
 const h=new URLSearchParams(location.hash.slice(1));
-const topic=h.get("t"), k=h.get("k");
+const qtopic=h.get("t"), qk=h.get("k");
 const msg=t=>$("msg").textContent=t;
-// Sans lien de QR code : on saisit le code à 10 chiffres affiché sur la TV
-const useCode=!topic||!k;
-if(useCode)$("codebox").style.display="block";
-$("type").onchange=()=>{const x=$("type").value=="xtream";$("m3u").style.display=x?"none":"block";$("xtream").style.display=x?"block":"none";};
+const show=v=>{["connect","main","f"].forEach(i=>$(i).classList.toggle("hide",i!==v));};
 const b64=u8=>btoa(String.fromCharCode(...u8));
+let raw=null,topic=null,es=null,editing=null,listTimer=null;
+
+$("type").onchange=()=>{const x=$("type").value=="xtream";$("m3u").classList.toggle("hide",x);$("xtream").classList.toggle("hide",!x);};
+
 // Même dérivation que la TV : PBKDF2 (SHA-1, 50 000 tours) -> 32 octets de clé AES + 16 octets pour le nom du topic
 async function derive(code){
   const te=new TextEncoder();
@@ -42,31 +60,106 @@ async function derive(code){
   const bits=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-1",salt:te.encode("AiroTV-pair-v1"),iterations:50000},base,384));
   return {raw:bits.slice(0,32),topic:"airo-c-"+Array.from(bits.slice(32,48),b=>b.toString(16).padStart(2,"0")).join("")};
 }
-async function encrypt(obj,raw){
+async function encrypt(obj){
   const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]);
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(JSON.stringify(obj))));
   const out=new Uint8Array(12+ct.length);out.set(iv);out.set(ct,12);return b64(out);
 }
+async function decrypt(b){
+  const u=Uint8Array.from(atob(b.trim()),c=>c.charCodeAt(0));
+  const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.slice(0,12)},key,u.slice(12))));
+}
+async function send(obj){
+  const r=await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",headers:{"Content-Type":"text/plain"},body:await encrypt(obj)});
+  if(!r.ok)throw 0;
+}
+
+function renderList(pls){
+  clearInterval(listTimer);
+  const l=$("list");l.textContent="";
+  pls.forEach(p=>{
+    const r=document.createElement("div");r.className="row";
+    const n=document.createElement("span");n.textContent=p.name;r.appendChild(n);
+    const e=document.createElement("button");e.className="alt";e.textContent="Modifier";e.onclick=()=>openForm(p);r.appendChild(e);
+    const d=document.createElement("button");d.className="del";d.textContent="Supprimer";
+    d.onclick=()=>{if(confirm("Supprimer « "+p.name+" » ?")){msg("Confirme la suppression sur la TV…");send({action:"delete",id:p.id}).catch(()=>msg("Échec de l'envoi, réessaie."));}};
+    r.appendChild(d);l.appendChild(r);
+  });
+  if(!pls.length){const p=document.createElement("p");p.textContent="Aucune playlist enregistrée sur la TV.";l.appendChild(p);}
+}
+function openForm(p){
+  editing=p;
+  $("ftitle").textContent=p?"Modifier « "+p.name+" »":"Ajouter une playlist";
+  $("name").value=p?p.name:"";
+  ["m3uurl","server","user","pass"].forEach(i=>$(i).value="");
+  $("type").innerHTML="";
+  if(p)$("type").add(new Option("Ne pas changer le lien",""));
+  $("type").add(new Option("Lien M3U","m3u"));$("type").add(new Option("Xtream Codes","xtream"));
+  $("type").value=p?"":"m3u";$("type").onchange();
+  if(p){$("m3u").classList.add("hide");$("xtream").classList.add("hide");}
+  $("keep").classList.toggle("hide",!p);
+  $("go").disabled=false;$("go").textContent=p?"Envoyer la modification à la TV":"Envoyer à la TV";
+  msg("");show("f");
+}
+$("type").onchange=()=>{const t=$("type").value;$("m3u").classList.toggle("hide",t!="m3u");$("xtream").classList.toggle("hide",t!="xtream");};
+$("addbtn").onclick=()=>openForm(null);
+$("back").onclick=()=>{msg("");show("main");};
+
+function onTv(o){
+  if(o.event=="list"){renderList(o.playlists||[]);if($("msg").textContent.startsWith("Connexion"))msg("");}
+  else if(o.event=="wait")msg("⏳ "+(o.msg||"En attente de la TV…"));
+  else if(o.event=="ok"){msg("✅ "+(o.msg||"Fait."));show("main");}
+  else if(o.event=="error"){msg("❌ "+(o.msg||"Erreur"));$("go").disabled=false;}
+}
+function listen(){
+  if(es)es.close();
+  es=new EventSource(RELAY+"/"+encodeURIComponent(topic)+"/sse");
+  es.onmessage=async ev=>{
+    try{
+      const e=JSON.parse(ev.data);if(e.event!="message")return;
+      const o=await decrypt(e.message);
+      if(o.reply)onTv(o);
+    }catch(_){}
+  };
+}
+async function connectNow(){
+  msg("Connexion à la TV…");show("main");$("list").textContent="";
+  listen();
+  let tries=0;
+  const ask=()=>{
+    if(++tries>6){clearInterval(listTimer);msg("La TV ne répond pas. Ouvre l'écran « Ajouter une playlist » sur la TV puis recharge cette page.");return;}
+    send({action:"list"}).catch(()=>{});
+  };
+  setTimeout(ask,600);listTimer=setInterval(ask,5000);
+}
+$("cgo").onclick=async()=>{
+  const code=$("code").value.replace(/\D/g,"");
+  if(code.length!=10){msg("Saisis les 10 chiffres du code affiché sur la TV.");return;}
+  $("cgo").disabled=true;msg("Calcul…");
+  const d=await derive(code);raw=d.raw;topic=d.topic;
+  $("cgo").disabled=false;connectNow();
+};
 $("f").onsubmit=async e=>{
   e.preventDefault();
   const type=$("type").value;
   const data={name:$("name").value.trim(),type,m3u:$("m3uurl").value,server:$("server").value,user:$("user").value,pass:$("pass").value};
-  if(type=="m3u"?!/^https?:\/\//i.test(data.m3u.trim()):(!data.server||!data.user||!data.pass)){msg("Vérifie les informations saisies.");return;}
-  let raw,tp=topic;
-  if(useCode){
-    const code=$("code").value.replace(/\D/g,"");
-    if(code.length!=10){msg("Saisis les 10 chiffres du code affiché sur la TV.");return;}
-    $("go").disabled=true;msg("Calcul…");
-    const d=await derive(code);raw=d.raw;tp=d.topic;
-  }else{
-    raw=Uint8Array.from(atob(k.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
+  if(type&&(type=="m3u"?!/^https?:\/\//i.test(data.m3u.trim()):(!data.server||!data.user||!data.pass))){msg("Vérifie les informations saisies.");return;}
+  if(!editing&&!type){msg("Vérifie les informations saisies.");return;}
+  if(editing){
+    data.action="edit";data.id=editing.id;
+    if(!type&&(!data.name||data.name==editing.name)){msg("Rien à modifier.");return;}
   }
   $("go").disabled=true;msg("Envoi…");
   try{
-    const r=await fetch(RELAY+"/"+encodeURIComponent(tp),{method:"POST",headers:{"Content-Type":"text/plain"},body:await encrypt(data,raw)});
-    if(!r.ok)throw 0;
-    msg(useCode?"✅ Envoyé. Confirme l'ajout sur la TV, puis tu peux fermer cette page.":"✅ Envoyé à la TV. Tu peux fermer cette page.");
+    await send(data);
+    msg(editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
+    if(!editing){$("go").disabled=false;}
   }catch(_){msg("Échec de l'envoi, réessaie.");$("go").disabled=false;}
 };
+// Démarrage : lien du QR code (clé dans le #) ou saisie du code à 10 chiffres
+if(qtopic&&qk){
+  raw=Uint8Array.from(atob(qk.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));topic=qtopic;connectNow();
+}else show("connect");
 </script></body></html>
