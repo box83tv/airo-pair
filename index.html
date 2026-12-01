@@ -23,6 +23,11 @@ p{color:#8A8FA3}a{color:#9D86FF}.hide{display:none}
 <div id="main" class="hide">
 <div id="list"></div>
 <button id="addbtn" class="alt">➕ Ajouter une playlist</button>
+<h3 style="margin-top:28px">Importer une sauvegarde</h3>
+<p>Colle le lien direct d'un fichier de sauvegarde .json (exporté depuis l'appli) : la TV le télécharge elle-même, puis te demande confirmation.</p>
+<input id="burl" type="url" placeholder="https://exemple.com/airotv-sauvegarde.json" autocomplete="off">
+<select id="bmode"><option value="merge">Fusionner (ajouter les playlists et favoris manquants)</option><option value="replace">Remplacer tout</option></select>
+<button id="bgo" class="alt">📥 Envoyer le lien à la TV</button>
 </div>
 
 <form id="f" class="hide">
@@ -105,6 +110,14 @@ function openForm(p){
 }
 $("type").onchange=()=>{const t=$("type").value;$("m3u").classList.toggle("hide",t!="m3u");$("xtream").classList.toggle("hide",t!="xtream");};
 $("addbtn").onclick=()=>openForm(null);
+$("bgo").onclick=async()=>{
+  const u=$("burl").value.trim(),m=$("bmode").value;
+  if(!/^https?:\/\/\S+$/i.test(u)){msg("Colle un lien direct (https://…) vers un fichier .json.");return;}
+  if(m=="replace"&&!confirm("Remplacer toutes les playlists et tous les favoris de la TV ?"))return;
+  msg("Envoi…");
+  try{await send({action:"import",url:u,mode:m});msg("⏳ Confirme l'import sur la TV…");}
+  catch(_){msg("Échec de l'envoi, réessaie.");}
+};
 $("back").onclick=()=>{msg("");show("main");};
 
 function onTv(o){
