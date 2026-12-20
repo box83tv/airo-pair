@@ -76,9 +76,15 @@ async function decrypt(b){
   const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.slice(0,12)},key,u.slice(12))));
 }
+let lastErr="";
+const why=e=>{lastErr=(e&&e.message)?e.message:String(e);return lastErr;};
 async function send(obj){
-  const r=await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",headers:{"Content-Type":"text/plain"},body:await encrypt(obj)});
-  if(!r.ok)throw 0;
+  if(!window.crypto||!crypto.subtle)throw new Error("chiffrement indisponible : la page doit être ouverte en https:// directement (pas dans un cadre ni en http)");
+  const body=await encrypt(obj);
+  let r;
+  try{r=await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",headers:{"Content-Type":"text/plain"},body});}
+  catch(e){throw new Error("ntfy.sh injoignable depuis ce réseau ou bloqué");}
+  if(!r.ok)throw new Error("ntfy.sh a répondu "+r.status+(r.status==429?" (trop de requêtes, réessaie dans une minute)":""));
 }
 
 function renderList(pls){
@@ -89,7 +95,7 @@ function renderList(pls){
     const n=document.createElement("span");n.textContent=p.name;r.appendChild(n);
     const e=document.createElement("button");e.className="alt";e.textContent="Modifier";e.onclick=()=>openForm(p);r.appendChild(e);
     const d=document.createElement("button");d.className="del";d.textContent="Supprimer";
-    d.onclick=()=>{if(confirm("Supprimer « "+p.name+" » ?")){msg("Confirme la suppression sur la TV…");send({action:"delete",id:p.id}).catch(()=>msg("Échec de l'envoi, réessaie."));}};
+    d.onclick=()=>{if(confirm("Supprimer « "+p.name+" » ?")){msg("Confirme la suppression sur la TV…");send({action:"delete",id:p.id}).catch(e=>msg("Échec de l'envoi : "+why(e)));}};
     r.appendChild(d);l.appendChild(r);
   });
   if(!pls.length){const p=document.createElement("p");p.textContent="Aucune playlist enregistrée sur la TV.";l.appendChild(p);}
@@ -116,7 +122,7 @@ $("bgo").onclick=async()=>{
   if(m=="replace"&&!confirm("Remplacer toutes les playlists et tous les favoris de la TV ?"))return;
   msg("Envoi…");
   try{await send({action:"import",url:u,mode:m});msg("⏳ Confirme l'import sur la TV…");}
-  catch(_){msg("Échec de l'envoi, réessaie.");}
+  catch(e){msg("Échec de l'envoi : "+why(e));}
 };
 $("back").onclick=()=>{msg("");show("main");};
 
@@ -142,8 +148,8 @@ async function connectNow(){
   listen();
   let tries=0;
   const ask=()=>{
-    if(++tries>6){clearInterval(listTimer);msg("La TV ne répond pas. Ouvre l'écran « Ajouter une playlist » sur la TV puis recharge cette page.");return;}
-    send({action:"list"}).catch(()=>{});
+    if(++tries>6){clearInterval(listTimer);msg(lastErr?("Échec de l'envoi : "+lastErr):"La TV ne répond pas. Ouvre l'écran « Ajouter une playlist » sur la TV puis recharge cette page.");return;}
+    send({action:"list"}).catch(e=>{why(e);});
   };
   setTimeout(ask,600);listTimer=setInterval(ask,5000);
 }
@@ -169,7 +175,7 @@ $("f").onsubmit=async e=>{
     await send(data);
     msg(editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
     if(!editing){$("go").disabled=false;}
-  }catch(_){msg("Échec de l'envoi, réessaie.");$("go").disabled=false;}
+  }catch(e){msg("Échec de l'envoi : "+why(e));$("go").disabled=false;}
 };
 // Démarrage : lien du QR code (clé dans le #) ou saisie du code à 10 chiffres
 if(qtopic&&qk){
