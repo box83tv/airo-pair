@@ -83,7 +83,18 @@ async function send(obj){
   const body=await encrypt(obj);
   let r;
   try{r=await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",headers:{"Content-Type":"text/plain"},body});}
-  catch(e){throw new Error("ntfy.sh injoignable depuis ce réseau ou bloqué");}
+  catch(e){
+    // Diagnostic : la lecture simple de ntfy.sh passe-t-elle ? (sépare « réseau coupé » de « envoi refusé »)
+    let readOk=false;
+    try{const h=await fetch(RELAY+"/v1/health",{cache:"no-store"});readOk=h.ok;}catch(_){}
+    // Secours : envoi sans lecture de la réponse (passe même si le relais n'envoie pas les en-têtes CORS)
+    try{
+      await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain"},body});
+      lastErr="";
+      return;
+    }catch(e2){}
+    throw new Error(readOk?"envoi refusé vers ntfy.sh (lecture OK) : bloqueur de contenu, DNS privé ou limite de l'opérateur ?":"ntfy.sh injoignable depuis cette page (réseau, DNS privé ou bloqueur)");
+  }
   if(!r.ok)throw new Error("ntfy.sh a répondu "+r.status+(r.status==429?" (trop de requêtes, réessaie dans une minute)":""));
 }
 
