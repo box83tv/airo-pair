@@ -76,26 +76,30 @@ async function decrypt(b){
   const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.slice(0,12)},key,u.slice(12))));
 }
-let lastErr="";
+let unconfirmed=false,lastErr="",listenOk=false,listenErr=false;
 const why=e=>{lastErr=(e&&e.message)?e.message:String(e);return lastErr;};
 async function send(obj){
   if(!window.crypto||!crypto.subtle)throw new Error("chiffrement indisponible : la page doit être ouverte en https:// directement (pas dans un cadre ni en http)");
-  const body=await encrypt(obj);
-  let r;
-  try{r=await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",headers:{"Content-Type":"text/plain"},body});}
-  catch(e){
-    // Diagnostic : la lecture simple de ntfy.sh passe-t-elle ? (sépare « réseau coupé » de « envoi refusé »)
-    let readOk=false;
-    try{const h=await fetch(RELAY+"/v1/health",{cache:"no-store"});readOk=h.ok;}catch(_){}
-    // Secours : envoi sans lecture de la réponse (passe même si le relais n'envoie pas les en-têtes CORS)
-    try{
-      await fetch(RELAY+"/"+encodeURIComponent(topic),{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain"},body});
-      lastErr="";
-      return;
-    }catch(e2){}
-    throw new Error(readOk?"envoi refusé vers ntfy.sh (lecture OK) : bloqueur de contenu, DNS privé ou limite de l'opérateur ?":"ntfy.sh injoignable depuis cette page (réseau, DNS privé ou bloqueur)");
+  // « n » : identifiant unique, la TV ignore un message déjà reçu (un renvoi de secours ne crée jamais de doublon)
+  const body=await encrypt(Object.assign({n:Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,"0")).join("")},obj));
+  unconfirmed=false;
+  const base=RELAY+"/"+encodeURIComponent(topic);
+  const getUrl=base+"/publish?message="+encodeURIComponent(body);
+  const refused=r=>new Error("ntfy.sh a répondu "+r.status+(r.status==429?" (trop de requêtes, réessaie dans une minute)":""));
+  // 1) Publication par simple requête GET : même méthode que l'ouverture d'un lien dans le navigateur (passe en 4G / VPN)
+  try{const r=await fetch(getUrl,{cache:"no-store"});if(r.ok)return;throw refused(r);}
+  catch(e){if(e&&/^ntfy\.sh a répondu/.test(e.message))throw e;}
+  // 2) GET sans lecture de la réponse (si le navigateur bloque la lecture, pas l'envoi)
+  try{await fetch(getUrl,{mode:"no-cors",cache:"no-store"});unconfirmed=true;return;}catch(e){}
+  // 3) POST classique
+  try{
+    const r=await fetch(base,{method:"POST",headers:{"Content-Type":"text/plain"},body});
+    if(!r.ok)throw refused(r);
+  }catch(e){
+    if(e&&/^ntfy\.sh a répondu/.test(e.message))throw e;
+    try{await fetch(base,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain"},body});unconfirmed=true;return;}catch(e2){}
+    throw new Error("ntfy.sh injoignable depuis cette page (réseau, DNS privé ou bloqueur)");
   }
-  if(!r.ok)throw new Error("ntfy.sh a répondu "+r.status+(r.status==429?" (trop de requêtes, réessaie dans une minute)":""));
 }
 
 function renderList(pls){
@@ -146,6 +150,8 @@ function onTv(o){
 function listen(){
   if(es)es.close();
   es=new EventSource(RELAY+"/"+encodeURIComponent(topic)+"/sse");
+  es.onopen=()=>{listenOk=true;};
+  es.onerror=()=>{listenErr=true;};
   es.onmessage=async ev=>{
     try{
       const e=JSON.parse(ev.data);if(e.event!="message")return;
@@ -159,7 +165,7 @@ async function connectNow(){
   listen();
   let tries=0;
   const ask=()=>{
-    if(++tries>6){clearInterval(listTimer);msg(lastErr?("Échec de l'envoi : "+lastErr):"La TV ne répond pas. Ouvre l'écran « Ajouter une playlist » sur la TV puis recharge cette page.");return;}
+    if(++tries>6){clearInterval(listTimer);msg(lastErr?("Échec de l'envoi : "+lastErr):(listenErr&&!listenOk?"Cette page ne peut pas recevoir les réponses de la TV (connexion de lecture bloquée). Tu peux quand même essayer « Ajouter une playlist » : l'envoi peut fonctionner.":"La TV ne répond pas. Ouvre l'écran « Ajouter une playlist » sur la TV puis recharge cette page."));return;}
     send({action:"list"}).catch(e=>{why(e);});
   };
   setTimeout(ask,600);listTimer=setInterval(ask,5000);
@@ -184,7 +190,7 @@ $("f").onsubmit=async e=>{
   $("go").disabled=true;msg("Envoi…");
   try{
     await send(data);
-    msg(editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
+    msg(unconfirmed?"⚠️ Envoi NON confirmé : ce réseau empêche la page de vérifier que ntfy.sh a bien reçu le message. Si rien n'apparaît sur la TV, ntfy.sh a sans doute refusé la demande (limite ou blocage de ton opérateur). Essaie en Wi-Fi ou en mode local.":editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
     if(!editing){$("go").disabled=false;}
   }catch(e){msg("Échec de l'envoi : "+why(e));$("go").disabled=false;}
 };
