@@ -78,6 +78,20 @@ async function decrypt(b){
 }
 let unconfirmed=false,lastErr="",listenOk=false,listenErr=false;
 const why=e=>{lastErr=(e&&e.message)?e.message:String(e);return lastErr;};
+function beacon(url){
+  return new Promise((ok,ko)=>{
+    try{
+      const f=document.createElement("iframe");
+      f.style.cssText="display:none;width:0;height:0;border:0";
+      f.referrerPolicy="no-referrer";
+      let done=false;
+      const end=()=>{if(done)return;done=true;ok();setTimeout(()=>f.remove(),2000);};
+      f.onload=end;f.onerror=end;
+      f.src=url;document.body.appendChild(f);
+      setTimeout(end,5000);
+    }catch(e){ko(e);}
+  });
+}
 async function send(obj){
   if(!window.crypto||!crypto.subtle)throw new Error("chiffrement indisponible : la page doit être ouverte en https:// directement (pas dans un cadre ni en http)");
   // « n » : identifiant unique, la TV ignore un message déjà reçu (un renvoi de secours ne crée jamais de doublon)
@@ -89,8 +103,8 @@ async function send(obj){
   // 1) Publication par simple requête GET : même méthode que l'ouverture d'un lien dans le navigateur (passe en 4G / VPN)
   try{const r=await fetch(getUrl,{cache:"no-store"});if(r.ok)return;throw refused(r);}
   catch(e){if(e&&/^ntfy\.sh a répondu/.test(e.message))throw e;}
-  // 2) GET sans lecture de la réponse (si le navigateur bloque la lecture, pas l'envoi)
-  try{await fetch(getUrl,{mode:"no-cors",cache:"no-store"});unconfirmed=true;return;}catch(e){}
+  // 2) Envoi « comme un lien ouvert dans le navigateur » : cadre caché, sans en-tête Origin ni Referer (la réponse n'est pas lisible)
+  try{await beacon(getUrl);unconfirmed=true;return;}catch(e){}
   // 3) POST classique
   try{
     const r=await fetch(base,{method:"POST",headers:{"Content-Type":"text/plain"},body});
