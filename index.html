@@ -47,14 +47,18 @@ p{color:#8A8FA3}a{color:#9D86FF}.hide{display:none}
 </form>
 <p id="msg"></p>
 <script>
-const RELAY="https://ntfy.sh";
+// Relais PubNub (compte gratuit) : colle ici les deux clés de ton « keyset » (elles sont faites pour être publiques)
+// et les mêmes dans PairConfig (RemotePairing.kt). Tout est chiffré de bout en bout : PubNub ne voit que du texte illisible.
+const PN_PUB="pub-c-8f769943-f054-49e3-bf5d-c2ddb82a32c5";
+const PN_SUB="sub-c-69c1482b-526d-4029-9a87-d3b94ce1c4e7";
+const PN="https://ps.pndsn.com";
 const $=id=>document.getElementById(id);
 const h=new URLSearchParams(location.hash.slice(1));
 const qtopic=h.get("t"), qk=h.get("k");
 const msg=t=>$("msg").textContent=t;
 const show=v=>{["connect","main","f"].forEach(i=>$(i).classList.toggle("hide",i!==v));};
 const b64=u8=>btoa(String.fromCharCode(...u8));
-let raw=null,topic=null,es=null,editing=null,listTimer=null;
+let raw=null,topic=null,pollId=0,editing=null,listTimer=null;
 
 $("type").onchange=()=>{const x=$("type").value=="xtream";$("m3u").classList.toggle("hide",x);$("xtream").classList.toggle("hide",!x);};
 
@@ -93,26 +97,22 @@ function beacon(url){
   });
 }
 async function send(obj){
+  if(PN_SUB.includes("REMPLACER")||PN_PUB.includes("REMPLACER"))throw new Error("clés PubNub non configurées dans la page");
   if(!window.crypto||!crypto.subtle)throw new Error("chiffrement indisponible : la page doit être ouverte en https:// directement (pas dans un cadre ni en http)");
   // « n » : identifiant unique, la TV ignore un message déjà reçu (un renvoi de secours ne crée jamais de doublon)
   const body=await encrypt(Object.assign({n:Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,"0")).join("")},obj));
   unconfirmed=false;
-  const base=RELAY+"/"+encodeURIComponent(topic);
-  const getUrl=base+"/publish?message="+encodeURIComponent(body);
-  const refused=r=>new Error("ntfy.sh a répondu "+r.status+(r.status==429?" (trop de requêtes, réessaie dans une minute)":""));
-  // 1) Publication par simple requête GET : même méthode que l'ouverture d'un lien dans le navigateur (passe en 4G / VPN)
-  try{const r=await fetch(getUrl,{cache:"no-store"});if(r.ok)return;throw refused(r);}
-  catch(e){if(e&&/^ntfy\.sh a répondu/.test(e.message))throw e;}
-  // 2) Envoi « comme un lien ouvert dans le navigateur » : cadre caché, sans en-tête Origin ni Referer (la réponse n'est pas lisible)
-  try{await beacon(getUrl);unconfirmed=true;return;}catch(e){}
-  // 3) POST classique
+  const url=PN+"/publish/"+PN_PUB+"/"+PN_SUB+"/0/"+encodeURIComponent(topic)+"/0/"+encodeURIComponent(JSON.stringify(body));
   try{
-    const r=await fetch(base,{method:"POST",headers:{"Content-Type":"text/plain"},body});
-    if(!r.ok)throw refused(r);
+    const r=await fetch(url,{cache:"no-store"});
+    let j=null;try{j=await r.json();}catch(_){}
+    if(r.ok&&Array.isArray(j)&&j[0]===1)return;
+    throw new Error("PubNub a refusé le message : "+(Array.isArray(j)?j[1]:("HTTP "+r.status)));
   }catch(e){
-    if(e&&/^ntfy\.sh a répondu/.test(e.message))throw e;
-    try{await fetch(base,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain"},body});unconfirmed=true;return;}catch(e2){}
-    throw new Error("ntfy.sh injoignable depuis cette page (réseau, DNS privé ou bloqueur)");
+    if(e&&/^PubNub a refusé/.test(e.message))throw e;
+    // Lecture de la réponse impossible : envoi « comme un lien ouvert » (la réponse n'est pas lisible)
+    try{await beacon(url);unconfirmed=true;return;}catch(e2){}
+    throw new Error("PubNub injoignable depuis cette page (réseau, DNS privé ou bloqueur)");
   }
 }
 
@@ -162,17 +162,26 @@ function onTv(o){
   else if(o.event=="error"){msg("❌ "+(o.msg||"Erreur"));$("go").disabled=false;}
 }
 function listen(){
-  if(es)es.close();
-  es=new EventSource(RELAY+"/"+encodeURIComponent(topic)+"/sse");
-  es.onopen=()=>{listenOk=true;};
-  es.onerror=()=>{listenErr=true;};
-  es.onmessage=async ev=>{
-    try{
-      const e=JSON.parse(ev.data);if(e.event!="message")return;
-      const o=await decrypt(e.message);
-      if(o.reply)onTv(o);
-    }catch(_){}
-  };
+  const id=++pollId;
+  const uuid="airo-page-"+Math.random().toString(36).slice(2,12);
+  (async()=>{
+    let tt="0",tr="";
+    while(id===pollId){
+      try{
+        const r=await fetch(PN+"/v2/subscribe/"+PN_SUB+"/"+encodeURIComponent(topic)+"/0?tt="+tt+(tr?"&tr="+tr:"")+"&uuid="+uuid,{cache:"no-store"});
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        const j=await r.json();
+        listenOk=true;
+        if(j.t){tt=j.t.t;tr=j.t.r;}
+        (j.m||[]).forEach(async m=>{
+          try{const o=await decrypt(m.d);if(o.reply)onTv(o);}catch(_){}
+        });
+      }catch(e){
+        listenErr=true;
+        await new Promise(res=>setTimeout(res,3000));
+      }
+    }
+  })();
 }
 async function connectNow(){
   msg("Connexion à la TV…");show("main");$("list").textContent="";
@@ -204,7 +213,7 @@ $("f").onsubmit=async e=>{
   $("go").disabled=true;msg("Envoi…");
   try{
     await send(data);
-    msg(unconfirmed?"⚠️ Envoi NON confirmé : ce réseau empêche la page de vérifier que ntfy.sh a bien reçu le message. Si rien n'apparaît sur la TV, ntfy.sh a sans doute refusé la demande (limite ou blocage de ton opérateur). Essaie en Wi-Fi ou en mode local.":editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
+    msg(unconfirmed?"⚠️ Envoi NON confirmé : la page n'a pas pu lire la réponse de PubNub. Si rien n'apparaît sur la TV, réessaie ou utilise le mode local (même Wi-Fi).":editing?"⏳ Confirme la modification sur la TV…":"✅ Envoyé. Confirme l'ajout sur la TV si elle le demande.");
     if(!editing){$("go").disabled=false;}
   }catch(e){msg("Échec de l'envoi : "+why(e));$("go").disabled=false;}
 };
